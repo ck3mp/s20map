@@ -303,6 +303,52 @@ class MapService:
         self._backup("labels", current.map.raw_labels, current.map.map_id)
         return await self._partition({"operation": "merge", "roomMergeList": ids}, expected_version)
 
+    @staticmethod
+    def _adjacency(raw_labels: dict) -> dict[str, list[str]]:
+        rooms = [e for e in raw_labels.get("data", []) if str(e.get("id", "")).startswith("ROOM_")]
+        ids = [r["id"] for r in rooms]
+        return {r["id"]: [ids[j] for j in (r.get("graph") or []) if 0 <= j < len(ids)] for r in rooms}
+
+    async def merge_all_rooms(self, expected_version: str | None = None) -> MapState:
+        """Collapse every room into one, so the map can be re-cut by hand with the split tool.
+
+        One request with all ids is tried first (the app allows multi-select). If the cloud
+        answers 'not adjacent', rooms are merged pairwise along the adjacency graph instead.
+        """
+        current = await self.state(force=True)
+        adjacency = self._adjacency(current.map.raw_labels)
+        if len(adjacency) < 2:
+            raise ServiceError("there is only one room")
+        start = max(adjacency, key=lambda rid: len(adjacency[rid]))
+        order, queue = [start], [start]
+        while queue:
+            for nxt in adjacency[queue.pop(0)]:
+                if nxt not in order:
+                    order.append(nxt)
+                    queue.append(nxt)
+        if len(order) < len(adjacency):
+            missing = sorted(set(adjacency) - set(order))
+            raise ServiceError(f"rooms are not all connected to each other: {', '.join(missing)}")
+        self._backup("labels", current.map.raw_labels, current.map.map_id)
+
+        try:
+            return await self._partition({"operation": "merge", "roomMergeList": order}, expected_version)
+        except SwitchBotError as exc:
+            if "not adjacent" not in str(exc):
+                raise
+            log.info("multi-room merge rejected by the cloud; merging pairwise")
+
+        state = current
+        for _ in range(len(adjacency)):
+            adjacency = self._adjacency(state.map.raw_labels)
+            if len(adjacency) <= 1:
+                return state
+            pair = next(((rid, nbs[0]) for rid, nbs in adjacency.items() if nbs), None)
+            if pair is None:
+                raise ServiceError("no adjacent rooms left to merge")
+            state = await self._partition({"operation": "merge", "roomMergeList": list(pair)}, None)
+        return state
+
     async def split_room(
         self, room_id: str, p: Point, q: Point, expected_version: str | None = None
     ) -> MapState:

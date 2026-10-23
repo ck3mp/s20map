@@ -803,6 +803,17 @@ el("btn-merge").addEventListener("click", () => {
   });
 });
 
+el("btn-merge-all").addEventListener("click", () => {
+  const count = state.map.map.rooms.length;
+  if (count < 2) return notify("There is only one room", "warn");
+  if (!window.confirm(`Merge all ${count} rooms into a single room? You can then cut it up with the split tool. The current rooms are backed up first and can be restored from the Backups list.`)) return;
+  withWrite("Merging all rooms", async () => {
+    const next = await request("POST", "api/map/rooms/merge-all", { version: state.map.version });
+    state.mergeSelection.clear();
+    await applyWritten(next, { keepZones: state.dirty });
+  });
+});
+
 function splitRoom(roomId, start, end) {
   const room = state.map.map.rooms.find((r) => r.id === roomId);
   if (!window.confirm(`Split ${room.name} along the line you drew? The robot computes the new outline.`)) {

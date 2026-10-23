@@ -15,6 +15,7 @@ rooms and draw no-go / no-mop zones from a laptop. Runs as a small container.
 - Renames rooms.
 - Adds, moves, resizes and deletes no-go and no-mop zones (axis-aligned rectangles).
 - Merges adjacent rooms and splits a room along a line you draw; the robot computes the outlines.
+- Merges every room into one, so a map with poor automatic rooms can be re-cut by hand.
 - Rotates the map display in 90° steps, the same setting the app changes.
 - Keeps a backup of the labels / markers file before every write, with one-click restore.
 - Refuses to overwrite a map that changed in the cloud since you loaded it.

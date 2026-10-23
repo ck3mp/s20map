@@ -247,3 +247,24 @@ def test_merge_split_rotate(app, cloud):
         cloud.partition_error = "8"
         resp = client.post("/api/map/rooms/merge", json={"room_ids": ["ROOM_001", "ROOM_002"]}, headers=AUTH)
         assert resp.status_code == 502 and "not adjacent" in resp.json()["detail"]
+
+
+def test_merge_all(app, cloud):
+    with TestClient(app) as client:
+        state = client.get("/api/map", headers=AUTH).json()
+        resp = client.post("/api/map/rooms/merge-all", json={"version": state["version"]}, headers=AUTH)
+        assert resp.status_code == 200, resp.text
+        assert [r["name"] for r in resp.json()["map"]["rooms"]] == ["Merged"]
+        assert sorted(cloud.partitions[-1]["roomMergeList"]) == ["ROOM_001", "ROOM_002"]
+        assert len(client.get("/api/backups", headers=AUTH).json()) == 1
+        # only one room left -> refused before any call
+        assert client.post("/api/map/rooms/merge-all", json={}, headers=AUTH).status_code == 400
+
+
+def test_merge_all_falls_back_to_pairwise(app, cloud):
+    with TestClient(app) as client:
+        cloud.partition_error = "8"  # first, multi-room request is rejected as not adjacent
+        resp = client.post("/api/map/rooms/merge-all", json={}, headers=AUTH)
+        assert resp.status_code == 200, resp.text
+        assert len(resp.json()["map"]["rooms"]) == 1
+        assert len(cloud.partitions) == 1 and len(cloud.partitions[0]["roomMergeList"]) == 2

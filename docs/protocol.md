@@ -167,8 +167,11 @@ Function invokes go through `POST {wonderlabs}/command/cmd/api/v1/func/invoke` w
 
 ## 6. Open questions
 
-- Does `updateMap` with `target: "label"` accept changed `geometry`, or only names?
-  The app only ever changes `name` there; geometry changes go through `roomMergeOrDivision`.
+- ~~Does `updateMap` with `target: "label"` accept changed `geometry`?~~ Resolved [verified
+  2026-10-23]: yes. A polygon vertex moved by 5 cm came back exactly as sent, other rooms
+  untouched, and pushing the backed-up file restored it exactly. So room outlines are
+  editable by hand and a labels backup restores room shapes after merges and splits. Whether
+  the robot copes with hand-drawn outlines that disagree with its grid is untested.
 - ~~Coordinate space of the split line~~ Resolved [bundle]: `getRoomCroodsDict` runs the
   canvas points through `transformCoordinateReversal` (pixel to world) before sending, so
   `A`/`B` are `[x, y]` in metres, the same space as `labels.json`. Zone polygons saved via

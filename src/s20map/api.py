@@ -100,6 +100,11 @@ async def merge_rooms(request: Request, body: MergeBody) -> MapState:
     return await service(request).merge_rooms(body.room_ids, body.version)
 
 
+@router.post("/map/rooms/merge-all")
+async def merge_all_rooms(request: Request, body: VersionBody | None = None) -> MapState:
+    return await service(request).merge_all_rooms(body.version if body else None)
+
+
 @router.post("/map/rooms/{room_id}/split")
 async def split_room(request: Request, room_id: str, body: SplitBody) -> MapState:
     return await service(request).split_room(room_id, body.a, body.b, body.version)
