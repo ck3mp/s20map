@@ -15,7 +15,7 @@ const HINTS = {
   nogo: "Drag on the map to draw a no-go rectangle. Press Save zones when done.",
   nomop: "Drag on the map to draw a no-mop rectangle. Press Save zones when done.",
   merge: "Click two or more adjacent rooms, then press Merge rooms in the sidebar.",
-  split: "Click a room to pick it, then drag a line across it to split it.",
+  split: "Click a room to pick it, then drag a line across it to split it. Hold Shift to lock the line horizontal or vertical.",
 };
 
 // ----------------------------------------------------------------------------- state
@@ -146,6 +146,12 @@ function normalise(z) {
     y0: Math.min(z.y0, z.y1),
     y1: Math.max(z.y0, z.y1),
   };
+}
+function snapAxis(start, end) {
+  // lock to 0/90/180/270 degrees: keep whichever axis the stroke moved along more
+  const dx = end[0] - start[0];
+  const dy = end[1] - start[1];
+  return Math.abs(dx) >= Math.abs(dy) ? [end[0], start[1]] : [start[0], end[1]];
 }
 function screenBox(z) {
   // screen-space bounding box of a zone; axis-aligned for every 90-degree rotation
@@ -505,7 +511,8 @@ canvas.addEventListener("pointermove", (event) => {
     d.zone.x1 = world[0];
     d.zone.y1 = world[1];
   } else if (d.mode === "splitline") {
-    d.end = world;
+    d.rawEnd = world;
+    d.end = event.shiftKey ? snapAxis(d.start, world) : world;
   } else if (d.mode === "move") {
     const dx = world[0] - d.start[0];
     const dy = world[1] - d.start[1];
@@ -577,6 +584,16 @@ canvas.addEventListener("wheel", (event) => {
   state.view.scale = next;
   draw();
 }, { passive: false });
+
+// Pressing or releasing Shift mid-drag re-snaps the split line without needing mouse movement.
+function onShiftChange(event) {
+  const d = state.drag;
+  if (event.key !== "Shift" || !d || d.mode !== "splitline" || !d.rawEnd) return;
+  d.end = event.type === "keydown" ? snapAxis(d.start, d.rawEnd) : d.rawEnd;
+  draw();
+}
+window.addEventListener("keydown", onShiftChange);
+window.addEventListener("keyup", onShiftChange);
 
 canvas.addEventListener("dblclick", () => {
   if (state.selectedRoom) el("rename-input").focus();
