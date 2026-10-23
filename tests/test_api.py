@@ -187,3 +187,63 @@ def test_restore_backup(app, cloud):
         )
         with pytest.raises(ServiceError):
             app.state.service.read_backup("../etc")
+
+
+def test_merge_split_rotate(app, cloud):
+    with TestClient(app) as client:
+        state = client.get("/api/map", headers=AUTH).json()
+        # merge
+        resp = client.post(
+            "/api/map/rooms/merge",
+            json={"room_ids": ["ROOM_001", "ROOM_002"], "version": state["version"]},
+            headers=AUTH,
+        )
+        assert resp.status_code == 200, resp.text
+        sent = cloud.partitions[-1]
+        assert sent == {
+            "operation": "merge",
+            "roomMergeList": ["ROOM_001", "ROOM_002"],
+            "deviceID": "AABBCC",
+            "version": 2,
+            "mapID": MAP_ID,
+        }
+        assert [r["name"] for r in resp.json()["map"]["rooms"]] == ["Merged"]
+        # split the remaining room with a vertical stroke through it (room spans x -4.0..-3.0, y -7.0..-6.5)
+        resp = client.post(
+            "/api/map/rooms/ROOM_001/split", json={"a": [-3.5, -6.9], "b": [-3.5, -6.6]}, headers=AUTH
+        )
+        assert resp.status_code == 200, resp.text
+        sent = cloud.partitions[-1]
+        assert sent["operation"] == "division" and sent["divisionCroodsDict"]["id"] == "ROOM_001"
+        a, b = sent["divisionCroodsDict"]["A"], sent["divisionCroodsDict"]["B"]
+        assert sorted([a, b]) == [[-3.5, -7.0], [-3.5, -6.5]]
+        assert [r["id"] for r in resp.json()["map"]["rooms"]] == ["ROOM_001", "ROOM_002"]
+        # rotate
+        resp = client.post("/api/map/rotate", json={"degrees": 90}, headers=AUTH)
+        assert resp.status_code == 200, resp.text
+        assert cloud.invocations[-1]["functionID"] == 1031
+        assert abs(cloud.invocations[-1]["params"]["0"] - 1.5707963) < 1e-5
+        assert resp.json()["map"]["meta"]["rotation_deg"] == 90
+        # validation and cloud rejections, none of which write
+        before = len(cloud.partitions) + len(cloud.invocations)
+        assert (
+            client.post("/api/map/rooms/merge", json={"room_ids": ["ROOM_001"]}, headers=AUTH).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                "/api/map/rooms/merge", json={"room_ids": ["ROOM_001", "ROOM_999"]}, headers=AUTH
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/api/map/rooms/ROOM_001/split", json={"a": [10, 10], "b": [11, 11]}, headers=AUTH
+            ).status_code
+            == 400
+        )
+        assert client.post("/api/map/rotate", json={"degrees": 45}, headers=AUTH).status_code == 400
+        assert len(cloud.partitions) + len(cloud.invocations) == before
+        cloud.partition_error = "8"
+        resp = client.post("/api/map/rooms/merge", json={"room_ids": ["ROOM_001", "ROOM_002"]}, headers=AUTH)
+        assert resp.status_code == 502 and "not adjacent" in resp.json()["detail"]

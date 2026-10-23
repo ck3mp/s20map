@@ -10,15 +10,25 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import BaseModel
 
 from s20map.config import Settings
-from s20map.mapdata import MapPackage, Zone, apply_zones, parse_package, rename_room
-from s20map.switchbot.client import SwitchBotClient, SwitchBotError, redact
+from s20map.mapdata import (
+    MapPackage,
+    Point,
+    Zone,
+    apply_zones,
+    parse_package,
+    rename_room,
+    split_segment_through_room,
+)
+from s20map.switchbot.client import FUNC_SET_MAP_ROTATION, SwitchBotClient, SwitchBotError, redact
 from s20map.switchbot.storage import MapStorage, S3Credentials
 
 log = logging.getLogger(__name__)
@@ -226,7 +236,10 @@ class MapService:
         )
         return path
 
-    async def _write(self, target: str, content: dict, expected_version: str | None) -> MapState:
+    async def _guarded(
+        self, expected_version: str | None, action: Callable[[Pointers], Awaitable[None]]
+    ) -> MapState:
+        """Serialise writes, refuse to clobber a changed map, let the cloud settle, re-read."""
         async with self._write_lock:
             pointers = await self.pointers()
             if expected_version is not None:
@@ -234,10 +247,23 @@ class MapService:
                 if current is not None and current != expected_version:
                     self.invalidate()
                     raise VersionConflict("the map changed in the cloud since you loaded it; reloaded")
+            await action(pointers)
+            await asyncio.sleep(self.settings.write_settle_seconds)
+            return await self.state(force=True)
+
+    async def _write(self, target: str, content: dict, expected_version: str | None) -> MapState:
+        async def action(pointers: Pointers) -> None:
             await self.client.update_map(self.mac, target, content, pointers.map_id)
             log.info("updateMap target=%s map=%s ok", target, pointers.map_id)
-            await asyncio.sleep(2)  # the cloud regenerates the package right after the call
-            return await self.state(force=True)
+
+        return await self._guarded(expected_version, action)
+
+    async def _partition(self, payload: dict, expected_version: str | None) -> MapState:
+        async def action(pointers: Pointers) -> None:
+            await self.client.room_merge_or_division(self.mac, pointers.map_id, payload)
+            log.info("roomMergeOrDivision %s map=%s ok", payload.get("operation"), pointers.map_id)
+
+        return await self._guarded(expected_version, action)
 
     async def rename_room(self, room_id: str, name: str, expected_version: str | None = None) -> MapState:
         name = name.strip()
@@ -264,6 +290,46 @@ class MapService:
         markers = apply_zones(current.map.raw_markers, zones)
         self._backup("markers", current.map.raw_markers, current.map.map_id)
         return await self._write("marker", markers, expected_version)
+
+    async def merge_rooms(self, room_ids: list[str], expected_version: str | None = None) -> MapState:
+        ids = list(dict.fromkeys(room_ids))
+        if len(ids) < 2:
+            raise ServiceError("pick at least two rooms to merge")
+        current = await self.state(force=True)
+        known = {room.id for room in current.map.rooms}
+        missing = [room_id for room_id in ids if room_id not in known]
+        if missing:
+            raise ServiceError(f"unknown rooms: {', '.join(missing)}")
+        self._backup("labels", current.map.raw_labels, current.map.map_id)
+        return await self._partition({"operation": "merge", "roomMergeList": ids}, expected_version)
+
+    async def split_room(
+        self, room_id: str, p: Point, q: Point, expected_version: str | None = None
+    ) -> MapState:
+        current = await self.state(force=True)
+        room = next((room for room in current.map.rooms if room.id == room_id), None)
+        if room is None:
+            raise ServiceError(f"unknown room {room_id}")
+        try:
+            a, b = split_segment_through_room(room.polygon, p, q)
+        except ValueError as exc:
+            raise ServiceError(str(exc)) from exc
+        self._backup("labels", current.map.raw_labels, current.map.map_id)
+        payload = {
+            "operation": "division",
+            "divisionCroodsDict": {"id": room_id, "A": [a[0], a[1]], "B": [b[0], b[1]]},
+        }
+        return await self._partition(payload, expected_version)
+
+    async def rotate_map(self, degrees: int, expected_version: str | None = None) -> MapState:
+        if degrees not in (0, 90, 180, 270):
+            raise ServiceError("rotation must be 0, 90, 180 or 270 degrees")
+
+        async def action(pointers: Pointers) -> None:
+            await self.client.invoke(self.mac, FUNC_SET_MAP_ROTATION, {"0": math.radians(degrees)})
+            log.info("setMapRotation %s deg map=%s ok", degrees, pointers.map_id)
+
+        return await self._guarded(expected_version, action)
 
     async def push_labels(self, labels: dict, expected_version: str | None = None) -> MapState:
         """Push a whole labels.json (used by the no-op test and by backup restore)."""

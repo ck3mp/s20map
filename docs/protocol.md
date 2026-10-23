@@ -145,7 +145,7 @@ All `POST {wonderlabs}...` with JSON bodies.
 |---|---|---|
 | `/sweeper/v1/map/listMapv2` [verified] | `{deviceID}` | saved maps with zip/snapshot keys, `isCurrent`, `backup` |
 | `/sweeper/v1/map/updateMap` [verified for `label` and `marker`] | `{deviceID, target: "label" \| "marker", data: "<whole labels/markers JSON as a string>", mapID}` | **The edit primitive.** Rename rooms (target `label`), set no-go/no-mop/sill/carpet/furniture (target `marker`). Response `{resultCode: 100, data: {uploadUrl, roomMapInfo: []}}`; `uploadUrl` is a presigned PUT for `save_map/{mapID}_operation_snapshoot.png` which the app uses for its thumbnail (optional). A room rename on 2026-10-23 was visible in the live `current_map/{mapID}/labels.json` within 10 s; a no-go zone added and removed the same day through target `marker` round-tripped identically (ids renumbered `PROHIBIT_000..`, name `禁行区`). The cloud rewrites the loose files and the `_operation.zip` about 2 s after the call and the map md5 in `listMapv2` changes. |
-| `/sweeper/v1/map/roomMergeOrDivision` [bundle] | merge: `{deviceID, mapID, version: 2, operation: "merge", roomMergeList: [...]}`; split: `{deviceID, mapID, version: 2, operation: "division", divisionCroodsDict: {id: "ROOM_x", A: [..], B: [..]}}` | Response `{splitResult: "<labels JSON>", uploadUrl}`. Geometry is computed server/robot side. |
+| `/sweeper/v1/map/roomMergeOrDivision` [verified] | merge: `{deviceID, mapID, version: 2, operation: "merge", roomMergeList: ["ROOM_004", "ROOM_009"]}`; split: `{deviceID, mapID, version: 2, operation: "division", divisionCroodsDict: {id: "ROOM_004", A: [x, y], B: [x, y]}}` | Response `{splitResult: "<labels JSON>", uploadUrl}`. Geometry is computed cloud/robot side. `A`/`B` are the two points where the user's line crosses the room outline, in metres (the app extends the stroke to the outline first). Observed 2026-10-23 on a 1.7 x 1.9 m room: the split kept the original id for one half and renamed it `H`, and gave the other half a new id `ROOM_009` with the old name `F`; merging the two returned a single `ROOM_004` named `F` whose outline matched the original to within 1 cm. Failures come back with `resultCode != 100` and `data.errorInfo`: `4`/`5` piece too small, `6`/`7` line not inside the room, `8` rooms not adjacent, `10` area too small. The app also has `operation: "repartition"` (re-run automatic segmentation); not implemented here. After a merge or split the app deletes per-room schedules for the map and resets the per-room clean plan (property 1038); this tool does neither. |
 | `/sweeper/v1/map/editListMap` [bundle] | `{deviceID, mapID, mapName, favorite}` | rename a saved map |
 | `/sweeper/v1/map/saveListMapv2` [bundle] | `{deviceID, mapID, mapName}` -> `{putUrl}` | save current map to the list |
 | `/sweeper/v1/map/saveAsListMap` [bundle] | same | save as a new entry |
@@ -161,7 +161,7 @@ Function invokes go through `POST {wonderlabs}/command/cmd/api/v1/func/invoke` w
 
 | ID | Name | Params |
 |---|---|---|
-| 1031 | setMapRotation [bundle] | `{0: radians}`; app only sends multiples of pi/2 |
+| 1031 | setMapRotation [verified] | `{0: radians}`; app only sends multiples of pi/2. Display-only: `mapinfo.json.rotation` changes, the raster, origin and polygons do not, and the map md5 in `listMapv2` stays the same. Rotating to 90 and back to 0 was clean. |
 | 1030 | resetMap | **destructive**, never call casually |
 | 1006 / 1007 | updateMapInfo label / marker | defined, no app call sites; probably invoked server-side after `updateMap` |
 

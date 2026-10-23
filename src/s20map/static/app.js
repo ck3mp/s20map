@@ -9,6 +9,14 @@ const ZONE_STYLE = {
 };
 const HANDLE_PX = 7;
 const MIN_ZONE_M = 0.2;
+const MIN_SPLIT_M = 0.3;
+const HINTS = {
+  select: "Drag to pan, scroll to zoom. Click a room to rename it, click a zone to move or resize it.",
+  nogo: "Drag on the map to draw a no-go rectangle. Press Save zones when done.",
+  nomop: "Drag on the map to draw a no-mop rectangle. Press Save zones when done.",
+  merge: "Click two or more adjacent rooms, then press Merge rooms in the sidebar.",
+  split: "Click a room to pick it, then drag a line across it to split it.",
+};
 
 // ----------------------------------------------------------------------------- state
 const el = (id) => document.getElementById(id);
@@ -25,6 +33,8 @@ const state = {
   selectedRoom: null,
   selectedZone: null,
   hoverRoom: null,
+  mergeSelection: new Set(),
+  splitRoom: null,
   showPath: true,
   showLabels: true,
   drag: null,
@@ -38,7 +48,6 @@ async function request(method, path, body) {
     headers: body ? { "content-type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (response.status === 204) return null;
   const text = await response.text();
   let data = null;
   try {
@@ -67,12 +76,37 @@ function gridToWorld(px, py) {
   const m = meta();
   return [px * m.resolution + m.origin[0], (m.height - 1 - py) * m.resolution + m.origin[1]];
 }
+// The map's display rotation (0/90/180/270, stored on the robot) turns the grid about its
+// centre. Everything on screen goes through these two so hit-testing stays exact.
+function gridToScreen(px, py) {
+  const m = meta();
+  const cx = m.width / 2;
+  const cy = m.height / 2;
+  let x = px - cx;
+  let y = py - cy;
+  const r = m.rotation_deg || 0;
+  if (r === 90) [x, y] = [-y, x];
+  else if (r === 180) [x, y] = [-x, -y];
+  else if (r === 270) [x, y] = [y, -x];
+  return [(x + cx) * state.view.scale + state.view.ox, (y + cy) * state.view.scale + state.view.oy];
+}
+function screenToGrid(sx, sy) {
+  const m = meta();
+  const cx = m.width / 2;
+  const cy = m.height / 2;
+  let x = (sx - state.view.ox) / state.view.scale - cx;
+  let y = (sy - state.view.oy) / state.view.scale - cy;
+  const r = m.rotation_deg || 0;
+  if (r === 90) [x, y] = [y, -x];
+  else if (r === 180) [x, y] = [-x, -y];
+  else if (r === 270) [x, y] = [-y, x];
+  return [x + cx, y + cy];
+}
 function worldToScreen(x, y) {
-  const [px, py] = worldToGrid(x, y);
-  return [px * state.view.scale + state.view.ox, py * state.view.scale + state.view.oy];
+  return gridToScreen(...worldToGrid(x, y));
 }
 function screenToWorld(sx, sy) {
-  return gridToWorld((sx - state.view.ox) / state.view.scale, (sy - state.view.oy) / state.view.scale);
+  return gridToWorld(...screenToGrid(sx, sy));
 }
 function pointInPolygon([x, y], polygon) {
   let inside = false;
@@ -92,16 +126,8 @@ function zoneFromPolygon(zone) {
   const ys = zone.polygon.map((p) => p[1]);
   return { kind: zone.kind, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
 }
-function zoneToPolygon(z) {
-  // top-left, top-right, bottom-right, bottom-left with y pointing up, as the app stores them
-  return [
-    [z.x0, z.y1],
-    [z.x1, z.y1],
-    [z.x1, z.y0],
-    [z.x0, z.y0],
-  ];
-}
 function zoneCorners(z) {
+  // top-left, top-right, bottom-right, bottom-left with y pointing up, as the app stores them
   return [
     [z.x0, z.y1],
     [z.x1, z.y1],
@@ -120,6 +146,13 @@ function normalise(z) {
     y0: Math.min(z.y0, z.y1),
     y1: Math.max(z.y0, z.y1),
   };
+}
+function screenBox(z) {
+  // screen-space bounding box of a zone; axis-aligned for every 90-degree rotation
+  const pts = zoneCorners(z).map((c) => worldToScreen(...c));
+  const xs = pts.map((p) => p[0]);
+  const ys = pts.map((p) => p[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 }
 
 // ----------------------------------------------------------------------------- loading
@@ -159,7 +192,12 @@ function applyState(mapState, { keepZones = false } = {}) {
     state.dirty = false;
     state.selectedZone = null;
   }
-  if (state.selectedRoom && !mapState.map.rooms.some((r) => r.id === state.selectedRoom)) state.selectedRoom = null;
+  const ids = new Set(mapState.map.rooms.map((r) => r.id));
+  if (state.selectedRoom && !ids.has(state.selectedRoom)) state.selectedRoom = null;
+  if (state.splitRoom && !ids.has(state.splitRoom)) state.splitRoom = null;
+  for (const id of [...state.mergeSelection]) if (!ids.has(id)) state.mergeSelection.delete(id);
+  const m = mapState.map.meta;
+  el("map-meta").textContent = `map ${mapState.map.map_id.slice(0, 8)} · version ${(mapState.version || "?").slice(0, 8)} · ${new Date(mapState.fetched_at * 1000).toLocaleTimeString()}${m.rotation_deg ? ` · rotated ${m.rotation_deg}°` : ""}`;
   renderSidebar();
   updateButtons();
 }
@@ -171,7 +209,6 @@ async function loadAll({ refresh = false, keepZones = false } = {}) {
   await loadGrid();
   if (first) fit();
   draw();
-  el("map-meta").textContent = `map "${mapState.map ? mapState.map.map_id.slice(0, 8) : ""}" · version ${(mapState.version || "?").slice(0, 8)} · ${new Date(mapState.fetched_at * 1000).toLocaleTimeString()}`;
 }
 
 async function loadDevice() {
@@ -229,35 +266,51 @@ function fit() {
   if (!state.map) return;
   const rect = canvas.getBoundingClientRect();
   const m = meta();
-  const scale = Math.min(rect.width / m.width, rect.height / m.height) * 0.94;
+  const swapped = m.rotation_deg === 90 || m.rotation_deg === 270;
+  const w = swapped ? m.height : m.width;
+  const h = swapped ? m.width : m.height;
+  const scale = Math.min(rect.width / w, rect.height / h) * 0.94;
+  // the rotation pivots on the grid centre, so centre the unrotated grid and it lands right
   state.view = {
     scale,
-    ox: (rect.width - m.width * scale) / 2,
-    oy: (rect.height - m.height * scale) / 2,
+    ox: rect.width / 2 - (m.width / 2) * scale,
+    oy: rect.height / 2 - (m.height / 2) * scale,
   };
   draw();
+}
+
+function tracePolygon(points) {
+  ctx.beginPath();
+  points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+  ctx.closePath();
 }
 
 function draw() {
   const rect = canvas.getBoundingClientRect();
   ctx.clearRect(0, 0, rect.width, rect.height);
   if (!state.map || !state.grid) return;
-  const { scale, ox, oy } = state.view;
+  const { scale } = state.view;
   const m = meta();
 
+  // raster, rotated about the grid centre
+  const [cx, cy] = gridToScreen(m.width / 2, m.height / 2);
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(((m.rotation_deg || 0) * Math.PI) / 180);
   ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(state.grid, ox, oy, m.width * scale, m.height * scale);
+  ctx.drawImage(state.grid, (-m.width / 2) * scale, (-m.height / 2) * scale, m.width * scale, m.height * scale);
+  ctx.restore();
 
   for (const room of state.map.map.rooms) {
     const pts = room.polygon.map((p) => worldToScreen(...p));
-    ctx.beginPath();
-    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-    ctx.closePath();
-    const active = room.id === state.selectedRoom || room.id === state.hoverRoom;
-    ctx.fillStyle = hexToRgba(room.color, active ? 0.75 : 0.45);
+    tracePolygon(pts);
+    const merging = state.mergeSelection.has(room.id);
+    const splitting = room.id === state.splitRoom;
+    const active = room.id === state.selectedRoom || room.id === state.hoverRoom || merging || splitting;
+    ctx.fillStyle = hexToRgba(room.color, active ? 0.78 : 0.45);
     ctx.fill();
-    ctx.lineWidth = active ? 2 : 1;
-    ctx.strokeStyle = active ? "#1d4ed8" : "#5a7ca8";
+    ctx.lineWidth = merging || splitting ? 3 : active ? 2 : 1;
+    ctx.strokeStyle = merging ? "#7c3aed" : splitting ? "#0f766e" : active ? "#1d4ed8" : "#5a7ca8";
     ctx.stroke();
   }
 
@@ -277,16 +330,15 @@ function draw() {
 
   state.zones.forEach((z, index) => {
     const style = ZONE_STYLE[z.kind];
-    const [x0, y0] = worldToScreen(z.x0, z.y1);
-    const [x1, y1] = worldToScreen(z.x1, z.y0);
+    const [x0, y0, x1, y1] = screenBox(z);
     ctx.fillStyle = style.fill;
     ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
     ctx.lineWidth = index === state.selectedZone ? 2.5 : 1.5;
     ctx.strokeStyle = style.stroke;
     ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
     if (index === state.selectedZone) {
-      for (const [cx, cy] of zoneCorners(z)) {
-        const [sx, sy] = worldToScreen(cx, cy);
+      for (const [wx, wy] of zoneCorners(z)) {
+        const [sx, sy] = worldToScreen(wx, wy);
         ctx.fillStyle = "#fff";
         ctx.strokeStyle = style.stroke;
         ctx.lineWidth = 1.5;
@@ -297,20 +349,32 @@ function draw() {
       }
       ctx.fillStyle = style.stroke;
       ctx.font = "12px sans-serif";
-      ctx.fillText(`${style.label} ${((z.x1 - z.x0)).toFixed(2)} × ${(z.y1 - z.y0).toFixed(2)} m`, x0 + 4, y0 - 6);
+      ctx.fillText(`${style.label} ${(z.x1 - z.x0).toFixed(2)} × ${(z.y1 - z.y0).toFixed(2)} m`, x0 + 4, y0 - 6);
     }
   });
 
-  if (state.drag && state.drag.mode === "draw" && state.drag.zone) {
-    const z = normalise(state.drag.zone);
+  const d = state.drag;
+  if (d && d.mode === "draw" && d.zone) {
+    const z = normalise(d.zone);
     const style = ZONE_STYLE[z.kind];
-    const [x0, y0] = worldToScreen(z.x0, z.y1);
-    const [x1, y1] = worldToScreen(z.x1, z.y0);
+    const [x0, y0, x1, y1] = screenBox(z);
     ctx.fillStyle = style.fill;
     ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
     ctx.setLineDash([6, 4]);
     ctx.strokeStyle = style.stroke;
     ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    ctx.setLineDash([]);
+  }
+  if (d && d.mode === "splitline" && d.end) {
+    const [x0, y0] = worldToScreen(...d.start);
+    const [x1, y1] = worldToScreen(...d.end);
+    ctx.setLineDash([8, 5]);
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = "#0f766e";
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
     ctx.setLineDash([]);
   }
 
@@ -325,9 +389,10 @@ function draw() {
     ctx.strokeStyle = "#fff";
     ctx.lineWidth = 2;
     ctx.stroke();
+    const tip = worldToScreen(dock.x + Math.cos(dock.heading) * 0.4, dock.y + Math.sin(dock.heading) * 0.4);
     ctx.beginPath();
     ctx.moveTo(x, y);
-    ctx.lineTo(x + Math.cos(dock.heading) * r * 2.5, y - Math.sin(dock.heading) * r * 2.5);
+    ctx.lineTo(...tip);
     ctx.strokeStyle = "#2f6f3e";
     ctx.lineWidth = 2;
     ctx.stroke();
@@ -358,8 +423,7 @@ function hexToRgba(hex, alpha) {
 // ----------------------------------------------------------------------------- hit testing
 function hitHandle(sx, sy) {
   if (state.selectedZone === null) return null;
-  const z = state.zones[state.selectedZone];
-  const corners = zoneCorners(z);
+  const corners = zoneCorners(state.zones[state.selectedZone]);
   for (let i = 0; i < corners.length; i++) {
     const [cx, cy] = worldToScreen(...corners[i]);
     if (Math.abs(cx - sx) <= HANDLE_PX && Math.abs(cy - sy) <= HANDLE_PX) return i;
@@ -388,25 +452,32 @@ canvas.addEventListener("pointerdown", (event) => {
   const [sx, sy] = pointerPos(event);
   const world = screenToWorld(sx, sy);
 
-  const handle = hitHandle(sx, sy);
-  if (handle !== null) {
-    const z = state.zones[state.selectedZone];
-    const anchor = zoneCorners(z)[(handle + 2) % 4]; // opposite corner stays put
-    state.drag = { mode: "resize", anchor, index: state.selectedZone, start: world };
-    return;
-  }
-  const zoneIndex = hitZone(world);
-  if (zoneIndex !== null && state.tool === "select") {
-    state.selectedZone = zoneIndex;
-    state.selectedRoom = null;
-    state.drag = { mode: "move", index: zoneIndex, start: world, origin: { ...state.zones[zoneIndex] }, moved: false };
-    renderSidebar();
-    draw();
-    return;
-  }
-  if (state.tool === "nogo" || state.tool === "nomop") {
+  if (state.tool === "select") {
+    const handle = hitHandle(sx, sy);
+    if (handle !== null) {
+      const z = state.zones[state.selectedZone];
+      const anchor = zoneCorners(z)[(handle + 2) % 4]; // opposite corner stays put
+      state.drag = { mode: "resize", anchor, index: state.selectedZone, start: world };
+      return;
+    }
+    const zoneIndex = hitZone(world);
+    if (zoneIndex !== null) {
+      state.selectedZone = zoneIndex;
+      state.selectedRoom = null;
+      state.drag = { mode: "move", index: zoneIndex, start: world, origin: { ...state.zones[zoneIndex] }, moved: false };
+      renderSidebar();
+      draw();
+      return;
+    }
+  } else if (state.tool === "nogo" || state.tool === "nomop") {
     state.drag = { mode: "draw", zone: { kind: state.tool, x0: world[0], y0: world[1], x1: world[0], y1: world[1] } };
     return;
+  } else if (state.tool === "split") {
+    const room = hitRoom(world);
+    if (room) {
+      state.drag = { mode: "splitline", room, start: world, end: null };
+      return;
+    }
   }
   state.drag = { mode: "pan", sx, sy, ox: state.view.ox, oy: state.view.oy, moved: false, world };
   canvas.classList.add("grabbing");
@@ -418,12 +489,12 @@ canvas.addEventListener("pointermove", (event) => {
   const world = screenToWorld(sx, sy);
   const d = state.drag;
   if (!d) {
-    const hover = state.tool === "select" ? hitRoom(world) : null;
+    const hover = state.tool === "select" || state.tool === "merge" || state.tool === "split" ? hitRoom(world) : null;
     if (hover !== state.hoverRoom) {
       state.hoverRoom = hover;
       draw();
     }
-    canvas.style.cursor = hitHandle(sx, sy) !== null ? "nwse-resize" : "";
+    canvas.style.cursor = state.tool === "select" && hitHandle(sx, sy) !== null ? "nwse-resize" : "";
     return;
   }
   if (d.mode === "pan") {
@@ -433,6 +504,8 @@ canvas.addEventListener("pointermove", (event) => {
   } else if (d.mode === "draw") {
     d.zone.x1 = world[0];
     d.zone.y1 = world[1];
+  } else if (d.mode === "splitline") {
+    d.end = world;
   } else if (d.mode === "move") {
     const dx = world[0] - d.start[0];
     const dy = world[1] - d.start[1];
@@ -455,11 +528,15 @@ function endDrag(event) {
   state.drag = null;
   canvas.classList.remove("grabbing");
   if (d.mode === "pan") {
-    if (!d.moved && state.tool === "select") {
+    if (!d.moved) {
       const room = hitRoom(d.world);
-      selectRoom(room);
-      state.selectedZone = null;
-      renderSidebar();
+      if (state.tool === "select") {
+        selectRoom(room);
+        state.selectedZone = null;
+      } else if (state.tool === "merge" && room) {
+        if (state.mergeSelection.has(room)) state.mergeSelection.delete(room);
+        else state.mergeSelection.add(room);
+      }
     }
   } else if (d.mode === "draw") {
     const z = normalise(d.zone);
@@ -467,6 +544,14 @@ function endDrag(event) {
       state.zones.push(z);
       state.selectedZone = state.zones.length - 1;
       markDirty();
+    }
+  } else if (d.mode === "splitline") {
+    const length = d.end ? Math.hypot(d.end[0] - d.start[0], d.end[1] - d.start[1]) : 0;
+    if (length < MIN_SPLIT_M) {
+      state.splitRoom = d.room; // a click just picks the room
+    } else {
+      state.splitRoom = d.room;
+      splitRoom(d.room, d.start, d.end);
     }
   } else if (d.mode === "move" || d.mode === "resize") {
     if (d.mode === "resize" || d.moved) markDirty();
@@ -535,7 +620,9 @@ function renderSidebar() {
   rooms.replaceChildren();
   for (const room of state.map.map.rooms) {
     const li = document.createElement("li");
-    li.className = room.id === state.selectedRoom ? "selected" : "";
+    const picked =
+      room.id === state.selectedRoom || state.mergeSelection.has(room.id) || room.id === state.splitRoom;
+    li.className = picked ? "selected" : "";
     const swatch = document.createElement("span");
     swatch.className = "swatch";
     swatch.style.background = room.color;
@@ -547,12 +634,27 @@ function renderSidebar() {
     id.textContent = room.id.replace("ROOM_", "#");
     li.append(swatch, name, id);
     li.addEventListener("click", () => {
-      state.selectedZone = null;
-      selectRoom(room.id);
-      el("rename-input").focus();
+      if (state.tool === "merge") {
+        if (state.mergeSelection.has(room.id)) state.mergeSelection.delete(room.id);
+        else state.mergeSelection.add(room.id);
+        renderSidebar();
+        draw();
+      } else if (state.tool === "split") {
+        state.splitRoom = room.id;
+        renderSidebar();
+        draw();
+      } else {
+        state.selectedZone = null;
+        selectRoom(room.id);
+        el("rename-input").focus();
+      }
     });
     rooms.append(li);
   }
+  el("merge-box").hidden = state.tool !== "merge";
+  el("merge-count").textContent = String(state.mergeSelection.size);
+  el("btn-merge").disabled = state.mergeSelection.size < 2;
+  el("split-box").hidden = state.tool !== "split";
 
   const zones = el("zone-list");
   zones.replaceChildren();
@@ -596,7 +698,12 @@ function setTool(tool) {
   state.tool = tool;
   document.querySelectorAll("button.tool").forEach((b) => b.classList.toggle("active", b.dataset.tool === tool));
   canvas.classList.toggle("tool-zone", tool !== "select");
+  el("hint").textContent = HINTS[tool] || "";
   if (tool !== "select") selectRoom(null);
+  if (tool !== "merge") state.mergeSelection.clear();
+  if (tool !== "split") state.splitRoom = null;
+  renderSidebar();
+  draw();
 }
 
 function markDirty() {
@@ -622,8 +729,9 @@ function notify(message, kind = "") {
 function setBusy(busy) {
   document.querySelectorAll("button").forEach((b) => (b.disabled = busy ? true : b.disabled));
   if (!busy) {
+    document.querySelectorAll("button").forEach((b) => (b.disabled = false));
     updateButtons();
-    document.querySelectorAll("button:not(#btn-save-zones):not(#btn-discard)").forEach((b) => (b.disabled = false));
+    renderSidebar();
   }
 }
 
@@ -640,13 +748,19 @@ async function withWrite(label, fn) {
       applyState(error.state, { keepZones: true });
       await loadGrid();
       draw();
-      notify("The map changed in the cloud since you loaded it. Reloaded; check your edits and save again.", "warn");
+      notify("The map changed in the cloud since you loaded it. Reloaded; check your edits and try again.", "warn");
     } else {
       notify(error.message, "error");
     }
   } finally {
     setBusy(false);
   }
+}
+
+async function applyWritten(next, { keepZones = false } = {}) {
+  applyState(next, { keepZones });
+  await loadGrid();
+  draw();
 }
 
 el("rename-form").addEventListener("submit", (event) => {
@@ -659,18 +773,16 @@ el("rename-form").addEventListener("submit", (event) => {
       name,
       version: state.map.version,
     });
-    applyState(next, { keepZones: state.dirty });
+    await applyWritten(next, { keepZones: state.dirty });
     selectRoom(roomId);
-    draw();
   });
 });
 
 el("btn-save-zones").addEventListener("click", () => {
   withWrite("Saving zones", async () => {
-    const zones = state.zones.map((z) => ({ kind: z.kind, polygon: zoneToPolygon(normalise(z)) }));
+    const zones = state.zones.map((z) => ({ kind: z.kind, polygon: zoneCorners(normalise(z)) }));
     const next = await request("PUT", "api/map/zones", { zones, version: state.map.version });
-    applyState(next);
-    draw();
+    await applyWritten(next);
   });
 });
 
@@ -679,13 +791,49 @@ el("btn-discard").addEventListener("click", () => {
   draw();
 });
 
+el("btn-merge").addEventListener("click", () => {
+  const ids = [...state.mergeSelection];
+  if (ids.length < 2) return;
+  const names = ids.map((id) => state.map.map.rooms.find((r) => r.id === id).name).join(", ");
+  if (!window.confirm(`Merge ${names} into one room? This can only be undone by splitting again.`)) return;
+  withWrite("Merging rooms", async () => {
+    const next = await request("POST", "api/map/rooms/merge", { room_ids: ids, version: state.map.version });
+    state.mergeSelection.clear();
+    await applyWritten(next, { keepZones: state.dirty });
+  });
+});
+
+function splitRoom(roomId, start, end) {
+  const room = state.map.map.rooms.find((r) => r.id === roomId);
+  if (!window.confirm(`Split ${room.name} along the line you drew? The robot computes the new outline.`)) {
+    draw();
+    return;
+  }
+  withWrite(`Splitting ${room.name}`, async () => {
+    const next = await request("POST", `api/map/rooms/${encodeURIComponent(roomId)}/split`, {
+      a: start,
+      b: end,
+      version: state.map.version,
+    });
+    state.splitRoom = null;
+    await applyWritten(next, { keepZones: state.dirty });
+  });
+}
+
+el("btn-rotate").addEventListener("click", () => {
+  const degrees = ((meta().rotation_deg || 0) + 90) % 360;
+  withWrite(`Rotating map to ${degrees}°`, async () => {
+    const next = await request("POST", "api/map/rotate", { degrees, version: state.map.version });
+    await applyWritten(next, { keepZones: state.dirty });
+    fit();
+  });
+});
+
 function restoreBackup(backup) {
   if (!window.confirm(`Push the ${backup.kind} backup from ${new Date(backup.created_at * 1000).toLocaleString()} back to the robot?`)) return;
   withWrite("Restoring backup", async () => {
     const next = await request("POST", `api/backups/${encodeURIComponent(backup.id)}/restore`, { version: state.map.version });
-    applyState(next);
-    await loadGrid();
-    draw();
+    await applyWritten(next);
   });
 }
 
@@ -723,6 +871,7 @@ window.addEventListener("resize", resizeCanvas);
 
 (async function init() {
   resizeCanvas();
+  el("hint").textContent = HINTS.select;
   try {
     await loadAll();
     await loadDevice();

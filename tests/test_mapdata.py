@@ -76,3 +76,26 @@ def test_render_png(package_files):
     import struct
 
     assert struct.unpack(">II", png[16:24]) == (WIDTH * 2, HEIGHT * 2)
+
+
+def test_split_segment_through_room():
+    from s20map.mapdata import split_segment_through_room
+
+    square = [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (0.0, 1.0)]
+    # a short vertical stroke inside the room extends to the top and bottom edges
+    a, b = split_segment_through_room(square, (1.0, 0.4), (1.0, 0.6))
+    assert sorted([a, b]) == [(1.0, 0.0), (1.0, 1.0)]
+    # a stroke outside the room but on a line that crosses it still works (the app extends it too)
+    a, b = split_segment_through_room(square, (0.5, 5.0), (0.5, 6.0))
+    assert sorted([a, b]) == [(0.5, 0.0), (0.5, 1.0)]
+    # a line that misses the room is rejected
+    with pytest.raises(ValueError):
+        split_segment_through_room(square, (3.0, 5.0), (3.0, 6.0))
+    with pytest.raises(ValueError):
+        split_segment_through_room(square, (1.0, 0.5), (1.0, 0.5))
+    # U shape: a horizontal line crosses both arms; the arm the stroke passed through wins
+    u_shape = [(0.0, 0.0), (3.0, 0.0), (3.0, 2.0), (2.0, 2.0), (2.0, 1.0), (1.0, 1.0), (1.0, 2.0), (0.0, 2.0)]
+    a, b = split_segment_through_room(u_shape, (2.2, 1.5), (2.8, 1.5))
+    assert sorted([a, b]) == [(2.0, 1.5), (3.0, 1.5)]
+    a, b = split_segment_through_room(u_shape, (0.2, 1.5), (0.8, 1.5))
+    assert sorted([a, b]) == [(0.0, 1.5), (1.0, 1.5)]

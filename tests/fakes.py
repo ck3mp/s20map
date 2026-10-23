@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 
 import httpx
 
@@ -21,9 +22,16 @@ class FakeCloud:
         self.login_ok = True
         self.md5 = "v1"
         self.updates: list[dict] = []
+        self.partitions: list[dict] = []
+        self.invocations: list[dict] = []
+        self.partition_error: str | None = None  # errorInfo code to fail the next partition with
+        self.storage: FakeStorage | None = None
 
     def last(self, path: str) -> dict:
         return next(p for q, p, _ in reversed(self.requests) if q == path)
+
+    def _bump(self) -> None:
+        self.md5 = f"v{len(self.updates) + len(self.partitions) + len(self.invocations) + 1}"
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content or b"{}")
@@ -68,28 +76,75 @@ class FakeCloud:
             return httpx.Response(200, json={"resultCode": 100, "data": creds})
         if path == "/sweeper/v1/map/updateMap":
             self.updates.append(payload)
-            self.md5 = f"v{len(self.updates) + 1}"
+            self._bump()
+            if self.storage:
+                name = "labels.json" if payload["target"] == "label" else "markers.json"
+                self.storage.files[name] = payload["data"].encode()
             return httpx.Response(
                 200, json={"resultCode": 100, "data": {"uploadUrl": "https://x", "roomMapInfo": []}}
             )
+        if path == "/sweeper/v1/map/roomMergeOrDivision":
+            if self.partition_error:
+                code, self.partition_error = self.partition_error, None
+                return httpx.Response(
+                    200, json={"resultCode": 3302, "data": {"errorInfo": code}, "message": ""}
+                )
+            self.partitions.append(payload)
+            self._bump()
+            labels = self._partition(payload)
+            return httpx.Response(
+                200,
+                json={
+                    "resultCode": 100,
+                    "data": {"splitResult": json.dumps(labels), "uploadUrl": "https://x"},
+                },
+            )
+        if path == "/command/cmd/api/v1/func/invoke":
+            self.invocations.append(payload)
+            self._bump()
+            if payload.get("functionID") == 1031 and self.storage:
+                info = json.loads(self.storage.files.get("mapinfo.json") or b"{}")
+                info["rotation"] = float(payload["params"]["0"])
+                self.storage.files["mapinfo.json"] = json.dumps(info).encode()
+            return httpx.Response(200, json={"resultCode": 100, "data": {}})
         if path == "/sweeper/v1/map/listMapv2":
             entry = {"mapID": MAP_ID, "mapName": "Home", "data": {"md5": self.md5}, "updateTime": 1}
             return httpx.Response(200, json={"resultCode": 100, "data": {"mapList": [entry]}})
         return httpx.Response(404)
 
+    def _partition(self, payload: dict) -> dict:
+        """Crude stand-in for the cloud's room editing: merge keeps the first room, split clones."""
+        assert self.storage is not None
+        labels = json.loads(self.storage.files["labels.json"])
+        if payload["operation"] == "merge":
+            keep, *drop = payload["roomMergeList"]
+            labels["data"] = [e for e in labels["data"] if e.get("id") not in drop]
+            for entry in labels["data"]:
+                if entry.get("id") == keep:
+                    entry["name"] = "Merged"
+        elif payload["operation"] == "division":
+            room_id = payload["divisionCroodsDict"]["id"]
+            source = next(e for e in labels["data"] if e.get("id") == room_id)
+            n = 1 + sum(1 for e in labels["data"] if str(e.get("id", "")).startswith("ROOM_"))
+            labels["data"].append({**source, "id": f"ROOM_{n:03d}", "name": f"{source.get('name')} 2"})
+        self.storage.files["labels.json"] = json.dumps(labels, ensure_ascii=False).encode()
+        return labels
+
 
 class FakeStorage:
-    """Serves one in-memory map package and mirrors updateMap writes back into it."""
+    """Serves one in-memory map package that the fake cloud mutates on writes."""
 
     def __init__(self, files: dict[str, bytes], cloud: FakeCloud) -> None:
         self.files = dict(files)
         self.cloud = cloud
+        cloud.storage = self
 
     async def fetch_package(self, prefix: str, map_id: str) -> dict[str, bytes]:
-        for update in self.cloud.updates:
-            name = "labels.json" if update["target"] == "label" else "markers.json"
-            self.files[name] = update["data"].encode()
         return dict(self.files)
 
     async def get(self, key: str) -> bytes | None:
         return self.files.get(key.rsplit("/", 1)[-1])
+
+
+def rotation_deg(storage: FakeStorage) -> int:
+    return round(math.degrees(json.loads(storage.files["mapinfo.json"]).get("rotation", 0.0)))

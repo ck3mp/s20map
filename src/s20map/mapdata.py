@@ -225,6 +225,81 @@ def parse_package(map_id: str, files: dict[str, bytes]) -> MapPackage:
     )
 
 
+# ----------------------------------------------------------------------------- geometry
+def point_in_polygon(point: Point, polygon: list[Point]) -> bool:
+    x, y = point
+    inside = False
+    j = len(polygon) - 1
+    for i in range(len(polygon)):
+        xi, yi = polygon[i]
+        xj, yj = polygon[j]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def _intersect(a: Point, b: Point, c: Point, d: Point) -> tuple[float, Point] | None:
+    """Intersection of line a-b (parameter t along it) with segment c-d, or None."""
+    rx, ry = b[0] - a[0], b[1] - a[1]
+    sx, sy = d[0] - c[0], d[1] - c[1]
+    denom = rx * sy - ry * sx
+    if abs(denom) < 1e-12:
+        return None
+    qx, qy = c[0] - a[0], c[1] - a[1]
+    t = (qx * sy - qy * sx) / denom
+    u = (qx * ry - qy * rx) / denom
+    if u < 0.0 or u > 1.0:
+        return None
+    return t, (a[0] + t * rx, a[1] + t * ry)
+
+
+def split_segment_through_room(polygon: list[Point], p: Point, q: Point) -> tuple[Point, Point]:
+    """Where a user-drawn line p-q crosses the room: the two boundary points the app sends as A/B.
+
+    Mirrors the app's getCrossPoint: extend the line, intersect it with the room outline,
+    keep the pieces whose midpoint lies inside the room, and prefer the piece the user's
+    stroke passed through (else the longest). Points are rounded to centimetres.
+    """
+    dx, dy = q[0] - p[0], q[1] - p[1]
+    length = math.hypot(dx, dy)
+    if length < 1e-6:
+        raise ValueError("the split line has no length")
+    ux, uy = dx / length, dy / length
+    far = 1000.0
+    a = (p[0] - ux * far, p[1] - uy * far)
+    b = (p[0] + ux * far, p[1] + uy * far)
+
+    # distance along the line from `a`, in metres, for every crossing of the outline
+    hits: list[tuple[float, Point]] = []
+    n = len(polygon)
+    for i in range(n):
+        hit = _intersect(a, b, polygon[i], polygon[(i + 1) % n])
+        if hit is not None:
+            t, pt = hit
+            hits.append((t * 2 * far, (round(pt[0], 3), round(pt[1], 3))))
+    hits.sort(key=lambda h: h[0])
+    unique: list[tuple[float, Point]] = []
+    for s, pt in hits:
+        if not unique or unique[-1][1] != pt:
+            unique.append((s, pt))
+
+    pieces = []
+    for (s1, p1), (s2, p2) in zip(unique, unique[1:], strict=False):
+        mid = ((p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2)
+        if s2 - s1 > 0.05 and point_in_polygon(mid, polygon):
+            pieces.append((s1, s2, p1, p2))
+    if not pieces:
+        raise ValueError("the line does not cross the room")
+
+    stroke_mid = ((p[0] + q[0]) / 2 - a[0]) * ux + ((p[1] + q[1]) / 2 - a[1]) * uy
+    for s1, s2, p1, p2 in pieces:
+        if s1 <= stroke_mid <= s2:
+            return p1, p2
+    _, _, p1, p2 = max(pieces, key=lambda piece: piece[1] - piece[0])
+    return p1, p2
+
+
 # ----------------------------------------------------------------------------- edits
 def rename_room(raw_labels: dict, room_id: str, name: str) -> dict:
     """Return a copy of labels.json with one room renamed."""

@@ -33,6 +33,22 @@ class VersionBody(BaseModel):
     version: str | None = None
 
 
+class MergeBody(BaseModel):
+    room_ids: list[str] = Field(min_length=2)
+    version: str | None = None
+
+
+class SplitBody(BaseModel):
+    a: tuple[float, float]
+    b: tuple[float, float]
+    version: str | None = None
+
+
+class RotateBody(BaseModel):
+    degrees: int
+    version: str | None = None
+
+
 @router.get("/health")
 async def health() -> dict:
     return {"status": "ok", "version": __version__}
@@ -77,6 +93,21 @@ async def rename_room(request: Request, room_id: str, body: RenameBody) -> MapSt
 @router.put("/map/zones")
 async def set_zones(request: Request, body: ZonesBody) -> MapState:
     return await service(request).set_zones(body.zones, body.version)
+
+
+@router.post("/map/rooms/merge")
+async def merge_rooms(request: Request, body: MergeBody) -> MapState:
+    return await service(request).merge_rooms(body.room_ids, body.version)
+
+
+@router.post("/map/rooms/{room_id}/split")
+async def split_room(request: Request, room_id: str, body: SplitBody) -> MapState:
+    return await service(request).split_room(room_id, body.a, body.b, body.version)
+
+
+@router.post("/map/rotate")
+async def rotate_map(request: Request, body: RotateBody) -> MapState:
+    return await service(request).rotate_map(body.degrees, body.version)
 
 
 @router.get("/backups")

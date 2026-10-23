@@ -14,10 +14,14 @@ rooms and draw no-go / no-mop zones from a laptop. Runs as a small container.
 - Shows the robot's own occupancy grid with rooms, names, dock, last cleaning path and zones.
 - Renames rooms.
 - Adds, moves, resizes and deletes no-go and no-mop zones (axis-aligned rectangles).
+- Merges adjacent rooms and splits a room along a line you draw; the robot computes the outlines.
+- Rotates the map display in 90° steps, the same setting the app changes.
 - Keeps a backup of the labels / markers file before every write, with one-click restore.
 - Refuses to overwrite a map that changed in the cloud since you loaded it.
 
-Merge, split and rotate are on the roadmap; the endpoints are known (see the protocol notes).
+Merging or splitting can change room ids (a split keeps one id and creates a new one). The
+SwitchBot app resets per-room cleaning schedules for the map after such edits; this tool
+does not touch schedules, so check any room-based schedule in the app afterwards.
 
 ## Deploy with docker compose
 

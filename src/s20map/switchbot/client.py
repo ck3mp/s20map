@@ -28,6 +28,18 @@ OK_CODES = {100, 200}
 # S10-family device types share the map protocol; the S20 reports W1106000.
 S10_FAMILY = {"WoSweeperOrigin": "S10", "W1106000": "S20", "W1107000": "S20 Pro"}
 
+# errorInfo codes the app maps to messages after a failed roomMergeOrDivision
+PARTITION_ERRORS = {
+    "4": "the split would leave a piece that is too small",
+    "5": "the split would leave a piece that is too small",
+    "6": "the split line does not lie inside the room",
+    "7": "the split line does not lie inside the room",
+    "8": "the rooms are not adjacent",
+    "10": "the resulting area is too small",
+}
+
+FUNC_SET_MAP_ROTATION = 1031
+
 SECRET_KEYS = {
     "secretAccessKey",
     "sessionToken",
@@ -286,6 +298,24 @@ class SwitchBotClient:
             raise ValueError("target must be 'label' or 'marker'")
         payload = {"deviceID": mac, "target": target, "data": js_stringify(content), "mapID": map_id}
         return (await self.call("/sweeper/v1/map/updateMap", payload, timeout=90.0)).get("data") or {}
+
+    async def room_merge_or_division(self, mac: str, map_id: str, payload: dict) -> dict:
+        """Merge rooms or split one; the cloud computes the new outlines.
+
+        merge: {"operation": "merge", "roomMergeList": ["ROOM_001", "ROOM_002"]}
+        split: {"operation": "division", "divisionCroodsDict": {"id": "ROOM_001", "A": [x, y], "B": [x, y]}}
+        Response data carries `splitResult` (the new labels JSON) and `uploadUrl`.
+        """
+        body = {**payload, "deviceID": mac, "version": 2, "mapID": map_id}
+        data = await self.call("/sweeper/v1/map/roomMergeOrDivision", body, expect_ok=False, timeout=120.0)
+        if not self._ok(data):
+            detail = data.get("data") if isinstance(data.get("data"), dict) else {}
+            info = str(detail.get("errorInfo", ""))
+            reason = PARTITION_ERRORS.get(info) or (
+                f"resultCode {data.get('resultCode')} {data.get('message') or ''} errorInfo={info or '-'}"
+            )
+            raise SwitchBotError(f"room edit rejected: {reason}")
+        return data.get("data") or {}
 
     async def invoke(self, mac: str, function_id: int, params: dict | None = None) -> dict:
         """Invoke a robot function (e.g. 1031 setMapRotation). Params keys are stringified ints."""

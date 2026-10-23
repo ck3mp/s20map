@@ -24,11 +24,14 @@
       <button type="button" class="tool active" data-tool="select">Select</button>
       <button type="button" class="tool" data-tool="nogo">No-go zone</button>
       <button type="button" class="tool" data-tool="nomop">No-mop zone</button>
+      <button type="button" class="tool" data-tool="merge">Merge rooms</button>
+      <button type="button" class="tool" data-tool="split">Split room</button>
     </div>
     <div class="group">
       <label><input type="checkbox" id="chk-path" checked> Last path</label>
       <label><input type="checkbox" id="chk-labels" checked> Room names</label>
       <button type="button" id="btn-fit">Fit</button>
+      <button type="button" id="btn-rotate" title="Rotate the map 90° on the robot (display only)">Rotate 90°</button>
     </div>
     <div class="group zone-actions">
       <span id="dirty-flag" class="muted" hidden>unsaved zone changes</span>
@@ -54,6 +57,13 @@
             <button type="submit" class="primary">Save</button>
           </div>
         </form>
+        <div id="merge-box" hidden>
+          <p class="small"><span id="merge-count">0</span> rooms selected. Merged rooms can only be separated again with the split tool.</p>
+          <button type="button" id="btn-merge" class="primary" disabled>Merge rooms</button>
+        </div>
+        <div id="split-box" hidden>
+          <p class="small">Click a room, then drag a line across it. The robot computes the new outline along that line.</p>
+        </div>
       </section>
 
       <section>
