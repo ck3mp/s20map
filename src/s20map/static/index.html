@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>S20 map</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:,">
+</head>
+<body>
+  <header id="header">
+    <div class="title">
+      <strong id="device-name">S20 map</strong>
+      <span id="device-status" class="muted">connecting…</span>
+    </div>
+    <div class="header-actions">
+      <span id="map-meta" class="muted"></span>
+      <button id="btn-refresh" type="button" title="Re-read the map from the cloud">Refresh</button>
+    </div>
+  </header>
+
+  <div id="toolbar">
+    <div class="group" role="radiogroup" aria-label="Tool">
+      <button type="button" class="tool active" data-tool="select">Select</button>
+      <button type="button" class="tool" data-tool="nogo">No-go zone</button>
+      <button type="button" class="tool" data-tool="nomop">No-mop zone</button>
+    </div>
+    <div class="group">
+      <label><input type="checkbox" id="chk-path" checked> Last path</label>
+      <label><input type="checkbox" id="chk-labels" checked> Room names</label>
+      <button type="button" id="btn-fit">Fit</button>
+    </div>
+    <div class="group zone-actions">
+      <span id="dirty-flag" class="muted" hidden>unsaved zone changes</span>
+      <button type="button" id="btn-discard" disabled>Discard</button>
+      <button type="button" id="btn-save-zones" class="primary" disabled>Save zones</button>
+    </div>
+  </div>
+
+  <main id="main">
+    <div id="canvas-wrap">
+      <canvas id="map" tabindex="0" aria-label="Floor map"></canvas>
+      <div id="hint" class="muted">Drag to pan, scroll to zoom. Click a room to rename it. Pick a zone tool and drag to draw.</div>
+    </div>
+
+    <aside id="sidebar">
+      <section>
+        <h2>Rooms</h2>
+        <ul id="room-list" class="list"></ul>
+        <form id="rename-form" hidden>
+          <label for="rename-input">Rename <span id="rename-target"></span></label>
+          <div class="row">
+            <input id="rename-input" maxlength="32" required autocomplete="off">
+            <button type="submit" class="primary">Save</button>
+          </div>
+        </form>
+      </section>
+
+      <section>
+        <h2>Zones</h2>
+        <ul id="zone-list" class="list"></ul>
+        <p class="muted small">Red is no-go, orange is no-mop. Select a zone and press Delete to remove it. Changes are sent to the robot only when you press Save zones.</p>
+      </section>
+
+      <section>
+        <h2>Backups</h2>
+        <ul id="backup-list" class="list small"></ul>
+        <p class="muted small">A copy of the live file is kept before every write. Restore pushes that copy back.</p>
+      </section>
+    </aside>
+  </main>
+
+  <div id="status" role="status" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

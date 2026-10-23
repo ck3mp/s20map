@@ -1,0 +1,63 @@
+# s20map: self-hosted map editor for the SwitchBot S20.
+#
+# Configuration comes from .env (non-secret values, also used for ${VAR} interpolation
+# below) and from two secret files under ./secrets/ (see secrets/README.md). The
+# container runs unprivileged with a read-only root filesystem and keeps its session
+# cache and map backups in the named volume.
+#
+#   cp .env.example .env            # fill in SWITCHBOT_USERNAME and APP_AUTH_USER
+#   printf '%s' 'pw' > secrets/switchbot_password.txt
+#   printf '%s' 'pw' > secrets/app_password.txt
+#   docker compose up -d            # pulls ghcr image; add --build to build locally
+
+name: s20map
+
+services:
+  s20map:
+    image: ${S20MAP_IMAGE:-ghcr.io/ck3mp/s20map}:${S20MAP_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: s20map
+    restart: unless-stopped
+    environment:
+      SWITCHBOT_USERNAME: ${SWITCHBOT_USERNAME:?set SWITCHBOT_USERNAME in .env}
+      SWITCHBOT_PASSWORD_FILE: /run/secrets/switchbot_password
+      S20_DEVICE_MAC: ${S20_DEVICE_MAC:-}
+      APP_AUTH_USER: ${APP_AUTH_USER:?set APP_AUTH_USER in .env}
+      APP_AUTH_PASSWORD_FILE: /run/secrets/app_password
+      APP_ROOT_PATH: ${APP_ROOT_PATH:-}
+      APP_FORWARDED_ALLOW_IPS: ${APP_FORWARDED_ALLOW_IPS:-127.0.0.1}
+      APP_LOG_LEVEL: ${APP_LOG_LEVEL:-info}
+      MAP_CACHE_TTL: ${MAP_CACHE_TTL:-60}
+      DATA_DIR: /data
+    secrets:
+      - switchbot_password
+      - app_password
+    ports:
+      # Bound to localhost by default: put a TLS-terminating reverse proxy in front.
+      # Set APP_BIND=0.0.0.0 in .env to expose it on the LAN directly.
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8080}:8080"
+    volumes:
+      - s20map-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+secrets:
+  switchbot_password:
+    file: ./secrets/switchbot_password.txt
+  app_password:
+    file: ./secrets/app_password.txt
+
+volumes:
+  s20map-data:

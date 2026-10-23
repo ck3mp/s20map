@@ -1,0 +1,21 @@
+# build context: only pyproject, uv.lock, README.md and src/ are copied, but keep the
+# context small and make sure nothing sensitive can ever end up in a layer.
+.git
+.github
+.venv
+.cache
+.env
+.env.*
+!.env.example
+secrets/
+data/
+map_dump/
+rn_bundle/
+tests/
+tools/
+docs/
+__pycache__/
+*.pyc
+*.png
+*.zip
+.DS_Store

@@ -1,0 +1,16 @@
+# secrets
+.env
+# local tooling
+.venv/
+__pycache__/
+*.pyc
+# downloaded data (your floor plan and the app bundle) - never commit
+map_dump/
+rn_bundle/
+# cached login session
+.cache/
+
+# local runtime data and secrets for compose
+data/
+secrets/*
+!secrets/README.md
